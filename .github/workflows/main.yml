@@ -14,7 +14,9 @@ jobs:
         shell: pwsh
         run: |
           mkdir dist_web
-          Copy-Item "index_1_B0vu1p.html" -Destination "dist_web/index.html"
+          $html = Get-ChildItem -Filter *.html | Select-Object -First 1
+          if (-not $html) { throw "Nenhum arquivo .html encontrado na raiz do repositorio!" }
+          Copy-Item $html.FullName -Destination "dist_web/index.html"
           cargo install tauri-cli --version "^2.0.0" --locked
           cargo tauri init --ci --app-name "IlhaFinal3D" --window-title "Ilha Final 3D" --frontend-dist "../dist_web" --dev-url "../dist_web"
           (Get-Content src-tauri/tauri.conf.json) -replace '"identifier": "com.tauri.dev"', '"identifier": "com.ilhafinal3d.game"' | Set-Content src-tauri/tauri.conf.json
