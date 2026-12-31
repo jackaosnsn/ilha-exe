@@ -1,4 +1,4 @@
-name: Gerar EXE C++ Nativo ARM64 (Otimizado + Mouse/Teclado)
+name: Gerar EXE C++ Nativo ARM64 (Fix GPU + Ultra Lite)
 on: [push]
 
 jobs:
@@ -7,7 +7,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Preparar HTML Otimizado e baixar SDK WebView2
+      - name: Preparar HTML Ultra Lite e baixar SDK WebView2
         shell: pwsh
         run: |
           $html = Get-ChildItem -Filter *.html | Select-Object -First 1
@@ -19,18 +19,38 @@ jobs:
           $otimizador = @'
           <script>
           (function() {
-            const DISTANCIA_MAX = 160;
-            const ESCALA_RES = 0.70;
+            let ultraLite = true;
+            let mousePreso = false;
             const SENSIBILIDADE_MOUSE = 0.55;
             const LIMITE_SALTO_MOUSE = 75;
-            let mousePreso = false;
 
             const origGetContext = HTMLCanvasElement.prototype.getContext;
             HTMLCanvasElement.prototype.getContext = function(type, attrs) {
               if (type === 'webgl' || type === 'webgl2') {
-                attrs = Object.assign({}, attrs, { antialias: false, powerPreference: 'high-performance', precision: 'mediump' });
+                attrs = Object.assign({}, attrs, {
+                  antialias: false,
+                  alpha: false,
+                  depth: true,
+                  stencil: false,
+                  desynchronized: true,
+                  powerPreference: 'high-performance',
+                  preserveDrawingBuffer: false
+                });
               }
               return origGetContext.call(this, type, attrs);
+            };
+
+            const origRAF = window.requestAnimationFrame;
+            let ultimoQuadro = 0;
+            window.requestAnimationFrame = function(cb) {
+              return origRAF.call(window, function(tempo) {
+                if (tempo - ultimoQuadro >= 14) {
+                  ultimoQuadro = tempo;
+                  cb(tempo);
+                } else {
+                  origRAF.call(window, cb);
+                }
+              });
             };
 
             const origRequestPointerLock = Element.prototype.requestPointerLock;
@@ -56,6 +76,11 @@ jobs:
                   if (canvas) canvas.requestPointerLock();
                 }
               }
+              if (e.key === 'F11' || e.key === 'm' || e.key === 'M') {
+                if (window.chrome && window.chrome.webview) {
+                  window.chrome.webview.postMessage('MINIMIZAR');
+                }
+              }
             }, true);
 
             window.addEventListener('mousemove', function(e) {
@@ -75,34 +100,86 @@ jobs:
               }
             }, true);
 
+            window.addEventListener('DOMContentLoaded', function() {
+              const barra = document.createElement('div');
+              barra.style.cssText = 'position:fixed;top:4px;right:6px;z-index:999999;display:flex;gap:6px;font-family:sans-serif;';
+
+              const btnLite = document.createElement('button');
+              btnLite.textContent = 'ULTRA LITE: ON';
+              btnLite.style.cssText = 'background:rgba(0,180,80,0.85);color:#fff;border:none;border-radius:4px;padding:4px 8px;font-size:11px;font-weight:bold;cursor:pointer;';
+              btnLite.onclick = function(e) {
+                e.stopPropagation();
+                ultraLite = !ultraLite;
+                btnLite.textContent = ultraLite ? 'ULTRA LITE: ON' : 'ULTRA LITE: OFF';
+                btnLite.style.background = ultraLite ? 'rgba(0,180,80,0.85)' : 'rgba(80,80,80,0.85)';
+              };
+
+              const btnMin = document.createElement('button');
+              btnMin.textContent = ' _ ';
+              btnMin.title = 'Minimizar janela';
+              btnMin.style.cssText = 'background:rgba(30,30,30,0.85);color:#fff;border:1px solid #666;border-radius:4px;padding:4px 10px;font-size:12px;font-weight:bold;cursor:pointer;';
+              btnMin.onclick = function(e) {
+                e.stopPropagation();
+                if (window.chrome && window.chrome.webview) {
+                  window.chrome.webview.postMessage('MINIMIZAR');
+                }
+              };
+
+              barra.appendChild(btnLite);
+              barra.appendChild(btnMin);
+              document.body.appendChild(barra);
+            });
+
             setInterval(function() {
-              if (window.THREE) {
-                if (window.renderer && window.renderer.setPixelRatio) {
-                  window.renderer.setPixelRatio(ESCALA_RES);
-                  if (window.renderer.shadowMap) window.renderer.shadowMap.enabled = false;
+              if (!window.THREE) return;
+              const distMax = ultraLite ? 85 : 220;
+              const escala = ultraLite ? 0.45 : 0.85;
+
+              if (window.renderer && window.renderer.setPixelRatio) {
+                window.renderer.setPixelRatio(escala);
+                if (window.renderer.shadowMap) window.renderer.shadowMap.enabled = false;
+              }
+              if (window.camera && window.camera.far !== distMax) {
+                window.camera.far = distMax;
+                window.camera.updateProjectionMatrix();
+              }
+              if (window.scene) {
+                if (!window.scene.fog) {
+                  window.scene.fog = new window.THREE.Fog(0x87ceeb, distMax * 0.35, distMax);
+                } else {
+                  window.scene.fog.near = distMax * 0.35;
+                  window.scene.fog.far = distMax;
                 }
-                if (window.camera && window.camera.far > DISTANCIA_MAX) {
-                  window.camera.far = DISTANCIA_MAX;
-                  window.camera.updateProjectionMatrix();
-                }
-                if (window.scene && !window.scene.fog) {
-                  window.scene.fog = new window.THREE.Fog(0x87ceeb, DISTANCIA_MAX * 0.45, DISTANCIA_MAX);
-                }
-                if (window.scene && window.camera) {
-                  const camPos = window.camera.position;
-                  window.scene.traverse(function(obj) {
-                    if (obj.isMesh && obj.geometry) {
-                      obj.frustumCulled = true;
+                const camPos = window.camera ? window.camera.position : null;
+                window.scene.traverse(function(obj) {
+                  if (ultraLite && obj.isLight && obj.type === 'PointLight') {
+                    obj.visible = false;
+                  }
+                  if (obj.isMesh) {
+                    obj.castShadow = false;
+                    obj.receiveShadow = false;
+                    obj.frustumCulled = true;
+                    if (ultraLite && obj.material && !obj.material._otimizado) {
+                      const novoMat = new window.THREE.MeshBasicMaterial({
+                        color: obj.material.color || 0xffffff,
+                        map: obj.material.map || null,
+                        transparent: obj.material.transparent || false,
+                        opacity: obj.material.opacity !== undefined ? obj.material.opacity : 1
+                      });
+                      novoMat._otimizado = true;
+                      obj.material = novoMat;
+                    }
+                    if (camPos && obj.geometry) {
                       if (!obj.geometry.boundingSphere) obj.geometry.computeBoundingSphere();
                       const d = obj.position.distanceTo(camPos);
                       if (d > 5 && obj.geometry.boundingSphere && obj.geometry.boundingSphere.radius < 25) {
-                        obj.visible = d < DISTANCIA_MAX;
+                        obj.visible = d < distMax;
                       }
                     }
-                  });
-                }
+                  }
+                });
               }
-            }, 500);
+            }, 350);
           })();
           </script>
           '@
@@ -113,7 +190,8 @@ jobs:
           nuget install Microsoft.Web.WebView2 -OutputDirectory wv2 -ExcludeVersion
           if (-not (Test-Path "wv2\Microsoft.Web.WebView2\build\native\arm64\WebView2LoaderStatic.lib")) { throw "Falha ao baixar WebView2 SDK!" }
           Copy-Item "wv2\Microsoft.Web.WebView2\build\native\arm64\WebView2Loader.dll" -Destination "out\WebView2Loader.dll"
-      - name: Criar codigo C++ Win32 Nativo Otimizado
+
+      - name: Criar codigo C++ Win32 Nativo Ultra Lite
         shell: pwsh
         run: |
           $cpp = @'
@@ -132,7 +210,7 @@ jobs:
           ICoreWebView2* webviewWindow = nullptr;
 
           LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
-              if (message == WM_SIZE && webviewController != nullptr) {
+              if (message == WM_SIZE && webviewController != nullptr && wParam != SIZE_MINIMIZED) {
                   RECT bounds;
                   GetClientRect(hWnd, &bounds);
                   webviewController->put_Bounds(bounds);
@@ -165,7 +243,7 @@ jobs:
               int screenW = GetSystemMetrics(SM_CXSCREEN);
               int screenH = GetSystemMetrics(SM_CYSCREEN);
 
-              HWND hWnd = CreateWindowW(L"IlhaFinal3DClass", L"Ilha Final 3D", WS_POPUP | WS_VISIBLE, 0, 0, screenW, screenH, nullptr, nullptr, hInstance, nullptr);
+              HWND hWnd = CreateWindowW(L"IlhaFinal3DClass", L"Ilha Final 3D", WS_POPUP | WS_MINIMIZEBOX | WS_VISIBLE, 0, 0, screenW, screenH, nullptr, nullptr, hInstance, nullptr);
               ShowWindow(hWnd, SW_MAXIMIZE);
               UpdateWindow(hWnd);
 
@@ -175,16 +253,28 @@ jobs:
               size_t lastSlash = dir.find_last_of(L"\\/");
               if (lastSlash != std::wstring::npos) { dir = dir.substr(0, lastSlash); }
 
-              std::wstring cacheDir = dir + L"\\Cache";
+              std::wstring cacheDir = dir + L"\\Cache_" + std::to_wstring(GetTickCount64());
               std::wstring urlPath = dir + L"\\index.html";
               std::replace(urlPath.begin(), urlPath.end(), L'\\', L'/');
               std::wstring htmlUrl = L"file:///" + urlPath;
 
               auto options = Make<CoreWebView2EnvironmentOptions>();
-              options->put_AdditionalBrowserArguments(L"--ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --disable-frame-rate-limit --disable-gpu-vsync --renderer-process-limit=1 --enable-pointer-lock-options");
+              options->put_AdditionalBrowserArguments(L"--use-angle=d3d11 --ignore-gpu-blocklist --disable-gpu-vsync --renderer-process-limit=1 --disable-application-cache --disk-cache-size=1");
+
+              auto msgHandler = Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                  [hWnd](ICoreWebView2* sender, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                      LPWSTR msg = nullptr;
+                      if (SUCCEEDED(args->TryGetWebMessageAsString(&msg)) && msg) {
+                          if (wcscmp(msg, L"MINIMIZAR") == 0) {
+                              ShowWindow(hWnd, SW_MINIMIZE);
+                          }
+                          CoTaskMemFree(msg);
+                      }
+                      return S_OK;
+                  });
 
               auto ctrlHandler = Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                  [hWnd, htmlUrl](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+                  [hWnd, htmlUrl, msgHandler](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
                       if (SUCCEEDED(result) && controller != nullptr) {
                           webviewController = controller;
                           webviewController->AddRef();
@@ -197,6 +287,8 @@ jobs:
                                   settings->put_AreDefaultScriptDialogsEnabled(TRUE);
                                   settings->Release();
                               }
+                              EventRegistrationToken token;
+                              webviewWindow->add_WebMessageReceived(msgHandler.Get(), &token);
                           }
                           RECT bounds;
                           GetClientRect(hWnd, &bounds);
@@ -244,5 +336,6 @@ jobs:
       - name: Enviar Pasta Pronta
         uses: actions/upload-artifact@v4
         with:
-          name: IlhaFinal3D-PocketNT-Otimizado
+          name: IlhaFinal3D-PocketNT-UltraLite
           path: out
+
