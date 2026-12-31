@@ -1,4 +1,4 @@
-name: Gerar EXE C++ Nativo ARM64 (20x Auditado)
+name: Gerar EXE C++ Nativo ARM64 (Completo)
 on: [push]
 
 jobs:
@@ -150,13 +150,15 @@ jobs:
           '@
           [System.IO.File]::WriteAllText("$PWD\main.cpp", $cpp)
 
-      - name: Configurar Compilador C++ ARM64
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: arm64
-
-      - name: Compilar EXE Nativo (10 segundos)
-        run: cl.exe /MT /EHsc /O2 /I "wv2\Microsoft.Web.WebView2\build\native\include" main.cpp /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib ole32.lib oleaut32.lib advapi32.lib shell32.lib version.lib shlwapi.lib "wv2\Microsoft.Web.WebView2\build\native\arm64\WebView2LoaderStatic.lib" /OUT:out\IlhaFinal3D.exe
+      - name: Compilar EXE Nativo ARM64 (10 segundos)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath`) do set VSDIR=%%i
+          if not defined VSDIR (
+            for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VSDIR=%%i
+          )
+          call "%VSDIR%\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64
+          cl.exe /MT /EHsc /O2 /I "wv2\Microsoft.Web.WebView2\build\native\include" main.cpp /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib ole32.lib oleaut32.lib advapi32.lib shell32.lib version.lib shlwapi.lib "wv2\Microsoft.Web.WebView2\build\native\arm64\WebView2LoaderStatic.lib" /OUT:out\IlhaFinal3D.exe
 
       - name: Enviar Pasta Pronta
         uses: actions/upload-artifact@v4
