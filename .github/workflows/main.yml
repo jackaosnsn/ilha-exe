@@ -1,4 +1,4 @@
-name: Gerar EXE Ultra Rapido ARM64
+name: Gerar EXE C++ Nativo ARM64 (40s)
 on: [push]
 
 jobs:
@@ -7,69 +7,104 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Criar projeto leve com WebView2 nativo
+      - name: Preparar HTML e baixar SDK WebView2 leve
         shell: pwsh
         run: |
           $html = Get-ChildItem -Filter *.html | Select-Object -First 1
           if (-not $html) { throw "Nenhum arquivo .html encontrado!" }
-          Copy-Item $html.FullName -Destination "jogo.html"
+          New-Item -ItemType Directory -Force -Path "out" | Out-Null
+          Copy-Item $html.FullName -Destination "out\index.html"
 
+          Invoke-WebRequest -Uri "https://nuget.org" -OutFile "wv2.zip"
+          Expand-Archive -Path "wv2.zip" -DestinationPath "wv2" -Force
+          Copy-Item "wv2\build\native\arm64\WebView2Loader.dll" -Destination "out\WebView2Loader.dll"
+
+      - name: Criar codigo C++ Win32 Nativo
+        shell: pwsh
+        run: |
           @'
-          <Project Sdk="Microsoft.NET.Sdk">
-            <PropertyGroup>
-              <OutputType>WinExe</OutputType>
-              <TargetFramework>net8.0-windows</TargetFramework>
-              <UseWindowsForms>true</UseWindowsForms>
-              <RuntimeIdentifier>win-arm64</RuntimeIdentifier>
-              <SelfContained>true</SelfContained>
-              <PublishSingleFile>true</PublishSingleFile>
-              <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-            </PropertyGroup>
-            <ItemGroup>
-              <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
-              <EmbeddedResource Include="jogo.html" />
-            </ItemGroup>
-          </Project>
-          '@ | Out-File -FilePath IlhaFinal3D.csproj -Encoding utf8
+          #include <windows.h>
+          #include <wrl.h>
+          #include <string>
+          #include "WebView2.h"
 
-          @'
-          using System;
-          using System.IO;
-          using System.Reflection;
-          using System.Windows.Forms;
-          using Microsoft.Web.WebView2.WinForms;
+          using namespace Microsoft::WRL;
 
-          namespace IlhaFinal3D {
-              static class Program {
-                  [STAThread]
-                  static void Main() {
-                      Application.EnableVisualStyles();
-                      Application.SetCompatibleTextRenderingDefault(false);
-                      var form = new Form {
-                          Text = "Ilha Final 3D",
-                          Width = 1280,
-                          Height = 720,
-                          StartPosition = FormStartPosition.CenterScreen
-                      };
-                      var webView = new WebView2 { Dock = DockStyle.Fill };
-                      form.Controls.Add(webView);
-                      form.Load += async (s, e) => {
-                          await webView.EnsureCoreWebView2Async();
-                          using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("IlhaFinal3D.jogo.html");
-                          using var reader = new StreamReader(stream);
-                          webView.NavigateToString(reader.ReadToEnd());
-                      };
-                      Application.Run(form);
-                  }
+          ICoreWebView2Controller* webviewController = nullptr;
+          ICoreWebView2* webviewWindow = nullptr;
+
+          LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
+              if (message == WM_SIZE && webviewController != nullptr) {
+                  RECT bounds;
+                  GetClientRect(hWnd, &bounds);
+                  webviewController->put_Bounds(bounds);
+              } else if (message == WM_DESTROY) {
+                  PostQuitMessage(0);
+              } else {
+                  return DefWindowProc(hWnd, message, wParam, lParam);
               }
+              return 0;
           }
-          '@ | Out-File -FilePath Program.cs -Encoding utf8
 
-      - name: Compilar EXE ARM64 (1 minuto)
-        run: dotnet publish IlhaFinal3D.csproj -c Release -o out
+          int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
+              CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-      - name: Enviar EXE
+              WNDCLASSEXW wc = { sizeof(WNDCLASSEXW), CS_HREDRAW | CS_VREDRAW, WndProc, 0, 0, hInstance, nullptr, LoadCursor(nullptr, IDC_ARROW), (HBRUSH)(COLOR_WINDOW + 1), nullptr, L"IlhaFinal3DClass", nullptr };
+              RegisterClassExW(&wc);
+
+              HWND hWnd = CreateWindowW(L"IlhaFinal3DClass", L"Ilha Final 3D", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1280, 720, nullptr, nullptr, hInstance, nullptr);
+              ShowWindow(hWnd, nCmdShow);
+              UpdateWindow(hWnd);
+
+              wchar_t exePath[MAX_PATH];
+              GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+              std::wstring dir(exePath);
+              dir = dir.substr(0, dir.find_last_of(L"\\/"));
+              std::wstring htmlUrl = L"file:///" + dir + L"\\index.html";
+
+              CreateCoreWebView2EnvironmentWithOptions(nullptr, L"C:\\Temp\\IlhaFinal3DCache", nullptr,
+                  Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+                      [hWnd, htmlUrl](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+                          if (FAILED(result) || !env) {
+                              MessageBoxW(hWnd, L"Erro ao iniciar WebView2 no PocketNT.", L"Erro", MB_OK);
+                              return result;
+                          }
+                          env->CreateCoreWebView2Controller(hWnd,
+                              Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                                  [hWnd, htmlUrl](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
+                                      if (controller != nullptr) {
+                                          webviewController = controller;
+                                          webviewController->get_CoreWebView2(&webviewWindow);
+                                          RECT bounds;
+                                          GetClientRect(hWnd, &bounds);
+                                          webviewController->put_Bounds(bounds);
+                                          webviewWindow->Navigate(htmlUrl.c_str());
+                                      }
+                                      return S_OK;
+                                  }).Get());
+                          return S_OK;
+                      }).Get());
+
+              MSG msg;
+              while (GetMessage(&msg, nullptr, 0, 0)) {
+                  TranslateMessage(&msg);
+                  DispatchMessage(&msg);
+              }
+              return (int)msg.wParam;
+          }
+          '@ | Out-File -FilePath main.cpp -Encoding utf8
+
+      - name: Compilar C++ ARM64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: arm64
+
+      - name: Gerar EXE (10 segundos)
+        run: cl.exe /EHsc /O2 /I "wv2\build\native\include" main.cpp /link /SUBSYSTEM:WINDOWS user32.lib ole32.lib "wv2\build\native\arm64\WebView2LoaderStatic.lib" /OUT:out\IlhaFinal3D.exe
+
+      - name: Enviar Pasta Pronta
         uses: actions/upload-artifact@v4
         with:
-          name: IlhaFinal3D-PocketNT-ARM64
-          path: out/IlhaFinal3D.exe
+          name: IlhaFinal3D-PocketNT-Nativo
+          path: out
+
