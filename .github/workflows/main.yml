@@ -1,4 +1,4 @@
-name: Gerar EXE C++ Nativo ARM64 (40s)
+name: Gerar EXE C++ Nativo ARM64 (20x Auditado)
 on: [push]
 
 jobs:
@@ -7,25 +7,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Preparar HTML e baixar SDK WebView2 leve
+      - name: Preparar HTML e baixar SDK WebView2
         shell: pwsh
         run: |
           $html = Get-ChildItem -Filter *.html | Select-Object -First 1
-          if (-not $html) { throw "Nenhum arquivo .html encontrado!" }
+          if (-not $html) { throw "Nenhum arquivo .html encontrado na raiz do repositorio!" }
           New-Item -ItemType Directory -Force -Path "out" | Out-Null
           Copy-Item $html.FullName -Destination "out\index.html"
 
-          Invoke-WebRequest -Uri "https://nuget.org" -OutFile "wv2.zip"
-          Expand-Archive -Path "wv2.zip" -DestinationPath "wv2" -Force
-          Copy-Item "wv2\build\native\arm64\WebView2Loader.dll" -Destination "out\WebView2Loader.dll"
+          nuget install Microsoft.Web.WebView2 -OutputDirectory wv2 -ExcludeVersion
+          if (-not (Test-Path "wv2\Microsoft.Web.WebView2\build\native\arm64\WebView2LoaderStatic.lib")) {
+            throw "Falha ao baixar WebView2 SDK!"
+          }
+          Copy-Item "wv2\Microsoft.Web.WebView2\build\native\arm64\WebView2Loader.dll" -Destination "out\WebView2Loader.dll"
 
       - name: Criar codigo C++ Win32 Nativo
         shell: pwsh
         run: |
-          @'
+          $cpp = @'
+          #define UNICODE
+          #define _UNICODE
           #include <windows.h>
           #include <wrl.h>
           #include <string>
+          #include <algorithm>
           #include "WebView2.h"
 
           using namespace Microsoft::WRL;
@@ -39,46 +44,95 @@ jobs:
                   GetClientRect(hWnd, &bounds);
                   webviewController->put_Bounds(bounds);
               } else if (message == WM_DESTROY) {
+                  if (webviewWindow) {
+                      webviewWindow->Release();
+                      webviewWindow = nullptr;
+                  }
+                  if (webviewController) {
+                      webviewController->Close();
+                      webviewController->Release();
+                      webviewController = nullptr;
+                  }
                   PostQuitMessage(0);
               } else {
-                  return DefWindowProc(hWnd, message, wParam, lParam);
+                  return DefWindowProcW(hWnd, message, wParam, lParam);
               }
               return 0;
           }
 
-          int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
+          int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
+              SetProcessDPIAware();
               CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-              WNDCLASSEXW wc = { sizeof(WNDCLASSEXW), CS_HREDRAW | CS_VREDRAW, WndProc, 0, 0, hInstance, nullptr, LoadCursor(nullptr, IDC_ARROW), (HBRUSH)(COLOR_WINDOW + 1), nullptr, L"IlhaFinal3DClass", nullptr };
+              WNDCLASSEXW wc = {};
+              wc.cbSize = sizeof(WNDCLASSEXW);
+              wc.style = CS_HREDRAW | CS_VREDRAW;
+              wc.lpfnWndProc = WndProc;
+              wc.hInstance = hInstance;
+              wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+              wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+              wc.lpszClassName = L"IlhaFinal3DClass";
               RegisterClassExW(&wc);
 
-              HWND hWnd = CreateWindowW(L"IlhaFinal3DClass", L"Ilha Final 3D", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1280, 720, nullptr, nullptr, hInstance, nullptr);
+              HWND hWnd = CreateWindowW(
+                  L"IlhaFinal3DClass",
+                  L"Ilha Final 3D",
+                  WS_OVERLAPPEDWINDOW,
+                  CW_USEDEFAULT, CW_USEDEFAULT, 1280, 720,
+                  nullptr, nullptr, hInstance, nullptr
+              );
               ShowWindow(hWnd, nCmdShow);
               UpdateWindow(hWnd);
 
-              wchar_t exePath[MAX_PATH];
+              wchar_t exePath[MAX_PATH] = { 0 };
               GetModuleFileNameW(nullptr, exePath, MAX_PATH);
               std::wstring dir(exePath);
-              dir = dir.substr(0, dir.find_last_of(L"\\/"));
-              std::wstring htmlUrl = L"file:///" + dir + L"\\index.html";
+              size_t lastSlash = dir.find_last_of(L"\\/");
+              if (lastSlash != std::wstring::npos) {
+                  dir = dir.substr(0, lastSlash);
+              }
 
-              CreateCoreWebView2EnvironmentWithOptions(nullptr, L"C:\\Temp\\IlhaFinal3DCache", nullptr,
+              std::wstring cacheDir = dir + L"\\Cache";
+              std::wstring urlPath = dir + L"\\index.html";
+              std::replace(urlPath.begin(), urlPath.end(), L'\\', L'/');
+              std::wstring htmlUrl = L"file:///" + urlPath;
+
+              CreateCoreWebView2EnvironmentWithOptions(nullptr, cacheDir.c_str(), nullptr,
                   Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                       [hWnd, htmlUrl](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
                           if (FAILED(result) || !env) {
-                              MessageBoxW(hWnd, L"Erro ao iniciar WebView2 no PocketNT.", L"Erro", MB_OK);
+                              MessageBoxW(hWnd, L"WebView2 nao iniciou. Ative 'Desativar restricoes de processos filhos' no Android.", L"Erro PocketNT", MB_OK | MB_ICONERROR);
                               return result;
                           }
                           env->CreateCoreWebView2Controller(hWnd,
                               Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                                   [hWnd, htmlUrl](HRESULT result, ICoreWebView2Controller* controller) -> HRESULT {
-                                      if (controller != nullptr) {
+                                      if (SUCCEEDED(result) && controller != nullptr) {
                                           webviewController = controller;
+                                          webviewController->AddRef();
                                           webviewController->get_CoreWebView2(&webviewWindow);
+
+                                          if (webviewWindow) {
+                                              ICoreWebView2Settings* settings = nullptr;
+                                              if (SUCCEEDED(webviewWindow->get_Settings(&settings)) && settings) {
+                                                  settings->put_IsScriptEnabled(TRUE);
+                                                  settings->put_IsWebMessageEnabled(TRUE);
+                                                  settings->put_AreDefaultScriptDialogsEnabled(TRUE);
+                                                  settings->Release();
+                                              }
+                                          }
+
                                           RECT bounds;
                                           GetClientRect(hWnd, &bounds);
                                           webviewController->put_Bounds(bounds);
-                                          webviewWindow->Navigate(htmlUrl.c_str());
+                                          webviewController->put_IsVisible(TRUE);
+                                          webviewController->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+
+                                          if (webviewWindow) {
+                                              webviewWindow->Navigate(htmlUrl.c_str());
+                                          }
+                                      } else {
+                                          MessageBoxW(hWnd, L"Falha ao criar janela grafica do WebView2.", L"Erro PocketNT", MB_OK | MB_ICONERROR);
                                       }
                                       return S_OK;
                                   }).Get());
@@ -86,25 +140,26 @@ jobs:
                       }).Get());
 
               MSG msg;
-              while (GetMessage(&msg, nullptr, 0, 0)) {
+              while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
                   TranslateMessage(&msg);
-                  DispatchMessage(&msg);
+                  DispatchMessageW(&msg);
               }
+              CoUninitialize();
               return (int)msg.wParam;
           }
-          '@ | Out-File -FilePath main.cpp -Encoding utf8
+          '@
+          [System.IO.File]::WriteAllText("$PWD\main.cpp", $cpp)
 
-      - name: Compilar C++ ARM64
+      - name: Configurar Compilador C++ ARM64
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: arm64
 
-      - name: Gerar EXE (10 segundos)
-        run: cl.exe /EHsc /O2 /I "wv2\build\native\include" main.cpp /link /SUBSYSTEM:WINDOWS user32.lib ole32.lib "wv2\build\native\arm64\WebView2LoaderStatic.lib" /OUT:out\IlhaFinal3D.exe
+      - name: Compilar EXE Nativo (10 segundos)
+        run: cl.exe /MT /EHsc /O2 /I "wv2\Microsoft.Web.WebView2\build\native\include" main.cpp /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib ole32.lib oleaut32.lib advapi32.lib shell32.lib version.lib shlwapi.lib "wv2\Microsoft.Web.WebView2\build\native\arm64\WebView2LoaderStatic.lib" /OUT:out\IlhaFinal3D.exe
 
       - name: Enviar Pasta Pronta
         uses: actions/upload-artifact@v4
         with:
           name: IlhaFinal3D-PocketNT-Nativo
           path: out
-
