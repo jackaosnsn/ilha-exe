@@ -1,4 +1,4 @@
-name: Gerar EXE ARM64 Leve (PocketNT)
+name: Gerar EXE Ultra Rapido ARM64
 on: [push]
 
 jobs:
@@ -7,25 +7,69 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Instalar alvo ARM64 no Rust
-        run: rustup target add aarch64-pc-windows-msvc
-
-      - name: Preparar projeto Tauri
+      - name: Criar projeto leve com WebView2 nativo
         shell: pwsh
         run: |
-          mkdir dist_web
           $html = Get-ChildItem -Filter *.html | Select-Object -First 1
-          if (-not $html) { throw "Nenhum arquivo .html encontrado na raiz do repositorio!" }
-          Copy-Item $html.FullName -Destination "dist_web/index.html"
-          cargo install tauri-cli --version "^2.0.0" --locked
-          cargo tauri init --ci --app-name "IlhaFinal3D" --window-title "Ilha Final 3D" --frontend-dist "../dist_web" --dev-url "../dist_web"
-          (Get-Content src-tauri/tauri.conf.json) -replace '"identifier": "com.tauri.dev"', '"identifier": "com.ilhafinal3d.game"' | Set-Content src-tauri/tauri.conf.json
+          if (-not $html) { throw "Nenhum arquivo .html encontrado!" }
+          Copy-Item $html.FullName -Destination "jogo.html"
 
-      - name: Compilar EXE ARM64
-        run: cargo tauri build --target aarch64-pc-windows-msvc --no-bundle
+          @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>WinExe</OutputType>
+              <TargetFramework>net8.0-windows</TargetFramework>
+              <UseWindowsForms>true</UseWindowsForms>
+              <RuntimeIdentifier>win-arm64</RuntimeIdentifier>
+              <SelfContained>true</SelfContained>
+              <PublishSingleFile>true</PublishSingleFile>
+              <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+              <EmbeddedResource Include="jogo.html" />
+            </ItemGroup>
+          </Project>
+          '@ | Out-File -FilePath IlhaFinal3D.csproj -Encoding utf8
 
-      - name: Enviar EXE ARM64
+          @'
+          using System;
+          using System.IO;
+          using System.Reflection;
+          using System.Windows.Forms;
+          using Microsoft.Web.WebView2.WinForms;
+
+          namespace IlhaFinal3D {
+              static class Program {
+                  [STAThread]
+                  static void Main() {
+                      Application.EnableVisualStyles();
+                      Application.SetCompatibleTextRenderingDefault(false);
+                      var form = new Form {
+                          Text = "Ilha Final 3D",
+                          Width = 1280,
+                          Height = 720,
+                          StartPosition = FormStartPosition.CenterScreen
+                      };
+                      var webView = new WebView2 { Dock = DockStyle.Fill };
+                      form.Controls.Add(webView);
+                      form.Load += async (s, e) => {
+                          await webView.EnsureCoreWebView2Async();
+                          using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("IlhaFinal3D.jogo.html");
+                          using var reader = new StreamReader(stream);
+                          webView.NavigateToString(reader.ReadToEnd());
+                      };
+                      Application.Run(form);
+                  }
+              }
+          }
+          '@ | Out-File -FilePath Program.cs -Encoding utf8
+
+      - name: Compilar EXE ARM64 (1 minuto)
+        run: dotnet publish IlhaFinal3D.csproj -c Release -o out
+
+      - name: Enviar EXE
         uses: actions/upload-artifact@v4
         with:
           name: IlhaFinal3D-PocketNT-ARM64
-          path: src-tauri/target/aarch64-pc-windows-msvc/release/IlhaFinal3D.exe
+          path: out/IlhaFinal3D.exe
