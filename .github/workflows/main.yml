@@ -1,4 +1,4 @@
-name: Gerar EXE Ilha Final 3D
+name: Gerar EXE ARM64 Leve (PocketNT)
 on: [push]
 
 jobs:
@@ -6,25 +6,24 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
 
-      - name: Criar main.js automaticamente
+      - name: Instalar alvo ARM64 no Rust
+        run: rustup target add aarch64-pc-windows-msvc
+
+      - name: Preparar projeto Tauri
         shell: pwsh
         run: |
-          @'
-          const { app, BrowserWindow } = require('electron');
-          app.whenReady().then(() => {
-            const win = new BrowserWindow({ width: 1280, height: 720, autoHideMenuBar: true });
-            win.loadFile('index_1_B0vu1p.html');
-          });
-          app.on('window-all-closed', () => app.quit());
-          '@ | Out-File -FilePath main.js -Encoding utf8
+          mkdir dist_web
+          Copy-Item "index_1_B0vu1p.html" -Destination "dist_web/index.html"
+          cargo install tauri-cli --version "^2.0.0" --locked
+          cargo tauri init --ci --app-name "IlhaFinal3D" --window-title "Ilha Final 3D" --frontend-dist "../dist_web" --dev-url "../dist_web"
+          (Get-Content src-tauri/tauri.conf.json) -replace '"identifier": "com.tauri.dev"', '"identifier": "com.ilhafinal3d.game"' | Set-Content src-tauri/tauri.conf.json
 
-      - run: npm install
-      - run: npm run package
-      - uses: actions/upload-artifact@v4
+      - name: Compilar EXE ARM64
+        run: cargo tauri build --target aarch64-pc-windows-msvc --no-bundle
+
+      - name: Enviar EXE ARM64
+        uses: actions/upload-artifact@v4
         with:
-          name: IlhaFinal3D-Windows
-          path: dist/IlhaFinal3D-win32-x64
+          name: IlhaFinal3D-PocketNT-ARM64
+          path: src-tauri/target/aarch64-pc-windows-msvc/release/IlhaFinal3D.exe
